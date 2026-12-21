@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/geodata"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/features/policy"
@@ -44,7 +45,7 @@ func TestPacketEgressReportsSendResult(t *testing.T) {
 			})
 			h := &Handler{}
 			if outcome == "blocked" {
-				h.finalRules = []*FinalRule{defaultBlockAllRule}
+				h.firewall = []*Firewall{defaultBlockAllRule}
 			}
 			writer := newPacketWriter(ctx, &net.PacketConnWrapper{PacketConn: sender, Dest: dest.RawNetAddr()}, h, nil, net.Destination{}, requested, requested, nil)
 			packet := buf.FromBytes([]byte("test"))
@@ -103,13 +104,19 @@ func (egressDialer) DestIpAddress() net.IP                                 { ret
 func (egressDialer) SetOutboundGateway(context.Context, *session.Outbound) {}
 
 func TestTCPEgressReportsFinalPeerAndBlock(t *testing.T) {
-	for _, outcome := range []string{"allowed", "blocked", "failed", "upstream"} {
+	for _, outcome := range []string{"allowed", "blocked", "blocked-ip", "failed", "upstream"} {
 		t.Run(outcome, func(t *testing.T) {
 			requested := net.TCPDestination(net.DomainAddress("request.example"), 443)
 			h := &Handler{config: &Config{}, policyManager: policy.DefaultManager{}}
-			if outcome == "blocked" {
+			wantOutcome := outcome
+			switch outcome {
+			case "blocked":
 				requested.Address = net.ParseAddress("203.0.113.9")
-				h.finalRules = []*FinalRule{{action: RuleAction_Block, network: allNetworks, delay: &Range{}}}
+				h.firewall = []*Firewall{{action: RuleAction_Block, network: allNetworks, delay: &Range{}}}
+			case "blocked-ip":
+				requested.Address = net.ParseAddress("127.0.0.1")
+				h.firewall = []*Firewall{{action: RuleAction_Block, network: allNetworks, ip: geodata.GetPrivateIPMatcher(), delay: &Range{}}}
+				wantOutcome = "blocked"
 			}
 			h.usesDialerProxy = outcome == "upstream"
 			var events []session.EgressEvent
@@ -125,7 +132,7 @@ func TestTCPEgressReportsFinalPeerAndBlock(t *testing.T) {
 				}
 				return
 			}
-			if len(events) != 1 || events[0].Outcome != outcome || events[0].Requested != requested {
+			if len(events) != 1 || events[0].Outcome != wantOutcome || events[0].Requested != requested {
 				t.Fatalf("unexpected events: %+v", events)
 			}
 			wantAddress := requested.Address.String()
